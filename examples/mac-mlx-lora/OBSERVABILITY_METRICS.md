@@ -166,3 +166,62 @@ python3.11 ~/gemma4-rl-work/serve_openai_ft.py --host 127.0.0.1 --port 8088
 | **Publish readiness** | Metrics logged; still need A/B + formal evals |
 
 *This run is the official post–staggered-full observability snapshot for HF model-card drafting.*
+
+---
+
+## Agent-loop hardening (2026-07-12, evening)
+
+### Config alignment
+
+| Knob | Value |
+|------|------:|
+| Pi `contextWindow` | **4096** (was 32768) |
+| Pi `maxTokens` | **1024** (was 4096) |
+| Pi compaction `keepRecentTokens` | **2500** (was 20000) |
+| Pi compaction `reserveTokens` | **1024** (was 16384) |
+| Server `MAX_SEQ_LENGTH` | **4096** |
+| Server `TOOL_MAX_TOKENS` | **384** |
+| Server tool-result cap | **6000** chars |
+| Health | `busy`, `max_seq_length`, inflight, tool_max_tokens |
+
+### Server features (serve_openai_ft.py)
+
+- Prompt truncation to seq budget  
+- Tool-turn vs answer-turn footers  
+- Compact tool catalog; multi-path recovery from **latest user** only  
+- **Generic** extension prefer/exclude (any types — not bank-specific)  
+- Path normalize `/gutchapa/…` → `/Users/gutchapa/…`  
+- **Loop-breaker:** do not re-read basenames already in successful tool results  
+- SSE keepalives while waiting for model lock; serial MLX generate  
+- LaunchAgent auto-start (user does not start FT when launching Pi)
+
+### Observed Pi failure modes (logged)
+
+| Mode | Cause | Mitigation |
+|------|--------|------------|
+| `Connection error` after restart | Cold load 20–70s | Bg load + wait; `"status":"ready"` |
+| Wait-fluff / fake tools | Model | Tool format + recovery |
+| Wrong file type after task switch | History + model | Latest-user intent guard |
+| ENOENT loop on bank CSVs | Model uses `/gutchapa/`; guard re-forced both files | Path rewrite + already-have suppress |
+| “Only one file provided” after dual read | Model confusion | Analyze-now nudge; no re-read |
+
+### Bench
+
+```bash
+# server must be ready
+curl -s http://127.0.0.1:8088/health
+
+python3.11 bench_agent_loop.py
+# turn A: tool_calls with read(s)
+# turn B: analysis without wait-fluff
+# overflow: truncated history still completes
+```
+
+**Plan (status + next train):** `AGENT_LOOP_HARDENING_PLAN.md`  
+
+### Next train (not run yet)
+
+Agent-loop dataset → short GRPO on adapters → re-bench.  
+Harness is near ceiling; **model weights** still have headroom with targeted tool-loop data.
+
+**Ops:** Prefer LaunchAgent; avoid kickstart mid-Pi session. Wait for `"status":"ready"`. Fresh Pi session after task switches.
